@@ -23,7 +23,19 @@ def validate_shape(
         ValueError: если хотя бы один элемент shape не является
                     положительным целым числом
     """
-    pass
+    if not isinstance(shape, (tuple, list)):
+        raise TypeError(
+            f"shape должен быть tuple или list, получено {type(shape).__name__}"
+        )
+
+    for dim in shape:
+        if not isinstance(dim, int) or isinstance(dim, bool) or dim <= 0:
+            raise ValueError(
+                f"Все элементы shape должны быть положительными целыми "
+                f"числами, получено {dim!r}"
+            )
+
+    return tuple(shape)
 
 
 def compute_size(shape: tuple[int, ...]) -> int:
@@ -33,7 +45,10 @@ def compute_size(shape: tuple[int, ...]) -> int:
     Args:
         shape: кортеж размеров тензора (n_0, n_1, ..., n_{d-1})
     """
-    pass
+    size = 1
+    for dim in shape:
+        size *= dim
+    return size
 
 
 def compute_strides(shape: tuple[int, ...]) -> tuple[int, ...]:
@@ -46,7 +61,13 @@ def compute_strides(shape: tuple[int, ...]) -> tuple[int, ...]:
     Args:
         shape: кортеж размеров тензора (n_0, n_1, ..., n_{d-1})
     """
-    pass
+    d = len(shape)
+    strides = [0] * d
+    acc = 1
+    for k in range(d - 1, -1, -1):
+        strides[k] = acc
+        acc *= shape[k]
+    return tuple(strides)
 
 
 def multi_index_to_flat(
@@ -61,7 +82,10 @@ def multi_index_to_flat(
         multi_index: кортеж индексов (i_0, i_1, ..., i_{d-1})
         strides:     кортеж шагов   (s_0, s_1, ..., s_{d-1})
     """
-    pass
+    flat = 0
+    for idx, stride in zip(multi_index, strides):
+        flat += idx * stride
+    return flat
 
 
 def flat_to_multi_index(
@@ -75,7 +99,13 @@ def flat_to_multi_index(
         flat_index: плоский индекс в списке данных
         shape:      кортеж размеров тензора (n_0, n_1, ..., n_{d-1})
     """
-    pass
+    strides = compute_strides(shape)
+    multi_index = []
+    remainder = flat_index
+    for stride in strides:
+        idx, remainder = divmod(remainder, stride)
+        multi_index.append(idx)
+    return tuple(multi_index)
 
 def check_shapes_match(
     shape1: tuple[int, ...],
@@ -94,4 +124,7 @@ def check_shapes_match(
     Raises:
         ValueError: если формы не совпадают
     """
-    pass
+    if tuple(shape1) != tuple(shape2):
+        raise ValueError(
+            f"Формы тензоров не совпадают: {tuple(shape1)} != {tuple(shape2)}"
+        )

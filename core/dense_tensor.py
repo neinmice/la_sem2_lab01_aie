@@ -50,7 +50,24 @@ class DenseTensor:
             data:  плоский список значений (если None — заполняется fill)
             fill:  значение для заполнения (по умолчанию 0.0)
         """
-        pass
+        validated_shape = validate_shape(shape)
+        size = compute_size(validated_shape)
+
+        if data is None:
+            data = [fill] * size
+        else:
+            if len(data) != size:
+                raise ValueError(
+                    f"Длина data ({len(data)}) не совпадает с size "
+                    f"шейпа {validated_shape} ({size})"
+                )
+            data = list(data)
+
+        self.shape = validated_shape
+        self.ndim = len(validated_shape)
+        self.size = size
+        self.data = data
+        self.strides = compute_strides(validated_shape)
 
     @staticmethod
     def zeros(shape: tuple[int, ...] | list[int]) -> DenseTensor:
@@ -60,7 +77,7 @@ class DenseTensor:
         Args:
             shape: кортеж размеров по каждой моде (n_0, n_1, ..., n_{d-1})
         """
-        pass
+        return DenseTensor(shape, fill=0.0)
 
     @staticmethod
     def ones(shape: tuple[int, ...] | list[int]) -> DenseTensor:
@@ -70,7 +87,7 @@ class DenseTensor:
         Args:
             shape: кортеж размеров по каждой моде (n_0, n_1, ..., n_{d-1})
         """
-        pass
+        return DenseTensor(shape, fill=1.0)
 
     @staticmethod
     def random(
@@ -92,7 +109,16 @@ class DenseTensor:
 
         NB: эта функция не тестируется, ее можно использовать для отладки
         """
-        pass
+        rng = random.Random(seed)
+        validated_shape = validate_shape(shape)
+        size = compute_size(validated_shape)
+
+        if integer:
+            data = [float(rng.randint(low, high)) for _ in range(size)]
+        else:
+            data = [rng.uniform(low, high) for _ in range(size)]
+
+        return DenseTensor(validated_shape, data=data)
 
     @staticmethod
     def from_nested_list(nested: list) -> DenseTensor:
@@ -103,7 +129,28 @@ class DenseTensor:
         Args:
             nested: список
         """
-        pass
+        shape = []
+        level = nested
+        while isinstance(level, list):
+            shape.append(len(level))
+            level = level[0] if len(level) > 0 else None
+
+        data = []
+
+        def _flatten(node, depth):
+            if depth == len(shape):
+                data.append(float(node))
+                return
+            if not isinstance(node, list) or len(node) != shape[depth]:
+                raise ValueError(
+                    "Вложенный список имеет несогласованную форму"
+                )
+            for item in node:
+                _flatten(item, depth + 1)
+
+        _flatten(nested, 0)
+
+        return DenseTensor(tuple(shape), data=data)
 
     # ────────────────────────────────────────────
     # Индексация
@@ -119,7 +166,29 @@ class DenseTensor:
         Args:
             multi_index: кортеж индексов (i_0, i_1, ..., i_{d-1}) или целое число
         """
-        pass
+        if isinstance(multi_index, int):
+            multi_index = (multi_index,)
+        else:
+            multi_index = tuple(multi_index)
+
+        if len(multi_index) != self.ndim:
+            raise IndexError(
+                f"Ожидалось {self.ndim} индексов, получено {len(multi_index)}"
+            )
+
+        normalized = []
+        for axis, idx in enumerate(multi_index):
+            dim = self.shape[axis]
+            if idx < 0:
+                idx += dim
+            if idx < 0 or idx >= dim:
+                raise IndexError(
+                    f"Индекс {multi_index[axis]} вне диапазона для моды "
+                    f"{axis} размера {dim}"
+                )
+            normalized.append(idx)
+
+        return tuple(normalized)
 
     def __getitem__(self, multi_index: tuple[int, ...] | int) -> float:
         """
@@ -128,7 +197,9 @@ class DenseTensor:
         Args:
             multi_index: кортеж индексов (i_0, i_1, ..., i_{d-1}) или целое число
         """
-        pass
+        normalized = self._validate_index(multi_index)
+        flat = multi_index_to_flat(normalized, self.strides)
+        return self.data[flat]
 
     def __setitem__(
         self,
@@ -142,7 +213,9 @@ class DenseTensor:
             multi_index: кортеж индексов (i_0, i_1, ..., i_{d-1}) или целое число
             value:       новое значение (число)
         """
-        pass
+        normalized = self._validate_index(multi_index)
+        flat = multi_index_to_flat(normalized, self.strides)
+        self.data[flat] = value
 
     # ────────────────────────────────────────────
     # Преобразования формы
@@ -155,7 +228,14 @@ class DenseTensor:
         Args:
             new_shape: кортеж новых размеров (n'_0, n'_1, ..., n'_{k-1})
         """
-        pass
+        validated_shape = validate_shape(new_shape)
+        new_size = compute_size(validated_shape)
+        if new_size != self.size:
+            raise ValueError(
+                f"Невозможно сделать reshape тензора размера {self.size} "
+                f"в форму {validated_shape} (размер {new_size})"
+            )
+        return DenseTensor(validated_shape, data=list(self.data))
 
     def unfolding(self, mode: int) -> DenseTensor:
         """
@@ -164,7 +244,28 @@ class DenseTensor:
         Args:
             mode: номер моды (0 ≤ mode < ndim), которая становится индексом строк
         """
-        pass
+        if mode < 0 or mode >= self.ndim:
+            raise ValueError(
+                f"mode должен быть в диапазоне [0, {self.ndim}), получено {mode}"
+            )
+
+        n_mode = self.shape[mode]
+        other_modes = [m for m in range(self.ndim) if m != mode]
+        n_cols = 1
+        for m in other_modes:
+            n_cols *= self.shape[m]
+
+        result = DenseTensor.zeros((n_mode, n_cols))
+
+        for flat_index in range(self.size):
+            multi_index = flat_to_multi_index(flat_index, self.shape)
+            row = multi_index[mode]
+            col = 0
+            for m in other_modes:
+                col = col * self.shape[m] + multi_index[m]
+            result[row, col] = self.data[flat_index]
+
+        return result
 
     def left_unfolding(self, k: int) -> DenseTensor:
         """
@@ -173,7 +274,20 @@ class DenseTensor:
         Args:
             k: номер границы разбиения (0 ≤ k < ndim - 1)
         """
-        pass
+        if k < 0 or k >= self.ndim - 1:
+            raise ValueError(
+                f"k должен быть в диапазоне [0, {self.ndim - 1}), получено {k}"
+            )
+
+        n_rows = 1
+        for m in range(k + 1):
+            n_rows *= self.shape[m]
+
+        n_cols = 1
+        for m in range(k + 1, self.ndim):
+            n_cols *= self.shape[m]
+
+        return self.reshape((n_rows, n_cols))
 
     # ────────────────────────────────────────────
     # Копирование
@@ -181,7 +295,7 @@ class DenseTensor:
 
     def copy(self) -> DenseTensor:
         """Возвращает глубокую копию тензора."""
-        pass
+        return DenseTensor(self.shape, data=list(self.data))
 
     # ────────────────────────────────────────────
     # Арифметика
@@ -189,7 +303,7 @@ class DenseTensor:
 
     def norm(self) -> float:
         """Возвращает Фробениусову норму тензора."""
-        pass
+        return math.sqrt(sum(x * x for x in self.data))
 
     def __add__(self, other: DenseTensor) -> DenseTensor:
         """
@@ -198,7 +312,9 @@ class DenseTensor:
         Args:
             other: t2
         """
-        pass
+        check_shapes_match(self.shape, other.shape)
+        new_data = [a + b for a, b in zip(self.data, other.data)]
+        return DenseTensor(self.shape, data=new_data)
 
     def __sub__(self, other: DenseTensor) -> DenseTensor:
         """
@@ -207,7 +323,9 @@ class DenseTensor:
         Args:
             other: t2
         """
-        pass
+        check_shapes_match(self.shape, other.shape)
+        new_data = [a - b for a, b in zip(self.data, other.data)]
+        return DenseTensor(self.shape, data=new_data)
 
     def __mul__(self, scalar: float | int) -> DenseTensor:
         """
@@ -216,7 +334,8 @@ class DenseTensor:
         Args:
             scalar: число
         """
-        pass
+        new_data = [x * scalar for x in self.data]
+        return DenseTensor(self.shape, data=new_data)
 
     def __rmul__(self, scalar: float | int) -> DenseTensor:
         """
@@ -225,11 +344,11 @@ class DenseTensor:
         Args:
             scalar: число, на которое умножаем
         """
-        pass
+        return self.__mul__(scalar)
 
     def __neg__(self) -> DenseTensor:
         """Возвращает тензор — результат умножения тензора на -1."""
-        pass
+        return self.__mul__(-1)
 
     # ────────────────────────────────────────────
     # Сравнение и отладка
@@ -254,11 +373,27 @@ class DenseTensor:
             atol:  абсолютная погрешность (по умолчанию 1e-8)
             rtol:  относительная погрешность (по умолчанию 1e-5)
         """
-        pass
+        if self.shape != other.shape:
+            return False
+
+        for a, b in zip(self.data, other.data):
+            if abs(a - b) > atol + rtol * max(abs(a), abs(b)):
+                return False
+
+        return True
 
     def to_nested_list(self) -> list:
         """Возвращает тензор в формате вложенного списка."""
-        pass
+        def _build(shape, data_iter):
+            if len(shape) == 0:
+                return next(data_iter)
+            return [_build(shape[1:], data_iter) for _ in range(shape[0])]
+
+        if self.ndim == 0:
+            return self.data[0]
+
+        data_iter = iter(self.data)
+        return _build(self.shape, data_iter)
 
     def __repr__(self) -> str:
         """
@@ -266,7 +401,7 @@ class DenseTensor:
 
         NB: эта функция не проверяется тестами, ее реализация может быть произвольной
         """
-        pass
+        return f"DenseTensor(shape={self.shape}, data={self.data})"
 
     def __str__(self) -> str:
         """Возвращает строковое представление тензора для отладки."""

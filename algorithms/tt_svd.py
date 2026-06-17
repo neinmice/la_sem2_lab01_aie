@@ -26,7 +26,47 @@ def tt_svd(
         max_rank: максимальный TT-ранг (None = без ограничения)
         eps:      относительная точность усечения
     """
-    pass
+    shape = backend.shape(tensor)
+    d = len(shape)
+    norm = backend.norm(tensor)
+
+    if d == 1:
+        core = backend.reshape(tensor, (1, shape[0], 1))
+        return TTTensor([core])
+
+    if norm == 0.0:
+        delta = 0.0
+    else:
+        delta = (eps / math.sqrt(d - 1)) * norm
+
+    cores: list[DenseTensor] = []
+    r_prev = 1
+    # C хранит "остаток" в виде матрицы (r_prev * n_k, оставшийся размер)
+    C = tensor
+
+    for k in range(d - 1):
+        n_k = shape[k]
+        remaining_size = backend.size(C) // (r_prev * n_k)
+        mat = backend.reshape(C, (r_prev * n_k, remaining_size))
+
+        U, S, Vt = backend.svd(mat, full_matrices=False)
+        rank = _compute_truncated_rank(S, delta, max_rank)
+
+        U_trunc = _truncate_columns(U, rank, backend)
+        S_trunc = _truncate_vector(S, rank, backend)
+        Vt_trunc = _truncate_rows(Vt, rank, backend)
+
+        core = backend.reshape(U_trunc, (r_prev, n_k, rank))
+        cores.append(core)
+
+        C = _multiply_diag_matrix(S_trunc, Vt_trunc, rank, backend)
+        r_prev = rank
+
+    last_n = shape[d - 1]
+    last_core = backend.reshape(C, (r_prev, last_n, 1))
+    cores.append(last_core)
+
+    return TTTensor(cores)
 
 
 # ════════════════════════════════════════════════
@@ -46,7 +86,29 @@ def _compute_truncated_rank(
         delta:    порог усечения
         max_rank: максимальный ранг (None = без ограничения)
     """
-    pass
+    k = S.size
+    if k == 0:
+        return 0
+
+    # Накопленная "хвостовая" энергия (в норме): сумма квадратов
+    # сингулярных значений, начиная с конца.
+    sigmas = S.data
+    tail_sq = 0.0
+    rank = k
+
+    for i in range(k - 1, -1, -1):
+        new_tail_sq = tail_sq + sigmas[i] * sigmas[i]
+        if math.sqrt(new_tail_sq) > delta:
+            break
+        tail_sq = new_tail_sq
+        rank = i
+
+    rank = max(rank, 1)
+
+    if max_rank is not None:
+        rank = min(rank, max_rank)
+
+    return rank
 
 
 def _truncate_columns(
@@ -65,7 +127,12 @@ def _truncate_columns(
         rank:    число сохраняемых столбцов
         backend: интерфейс backend
     """
-    pass
+    m, n = backend.shape(matrix)
+    result = backend.zeros((m, rank))
+    for i in range(m):
+        for j in range(rank):
+            backend.set_element(result, (i, j), backend.get_element(matrix, (i, j)))
+    return result
 
 
 def _truncate_rows(
@@ -81,7 +148,12 @@ def _truncate_rows(
         rank:    число сохраняемых строк
         backend: интерфейс backend
     """
-    pass
+    k, n = backend.shape(matrix)
+    result = backend.zeros((rank, n))
+    for i in range(rank):
+        for j in range(n):
+            backend.set_element(result, (i, j), backend.get_element(matrix, (i, j)))
+    return result
 
 
 def _truncate_vector(
@@ -97,7 +169,10 @@ def _truncate_vector(
         rank:    число сохраняемых элементов
         backend: интерфейс backend
     """
-    pass
+    result = backend.zeros((rank,))
+    for i in range(rank):
+        backend.set_element(result, (i,), backend.get_element(vector, (i,)))
+    return result
 
 
 def _multiply_diag_matrix(
@@ -116,4 +191,11 @@ def _multiply_diag_matrix(
         rank:     число строк матрицы и длина диагонального вектора
         backend:  интерфейс backend
     """
-    pass
+    _, n = backend.shape(matrix)
+    result = backend.zeros((rank, n))
+    for i in range(rank):
+        d = backend.get_element(diag_vec, (i,))
+        for j in range(n):
+            val = d * backend.get_element(matrix, (i, j))
+            backend.set_element(result, (i, j), val)
+    return result
