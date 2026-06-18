@@ -131,7 +131,7 @@ class DenseTensor:
         """
         shape = []
         level = nested
-        while isinstance(level, list):
+        while isinstance(level, (list, tuple)):
             shape.append(len(level))
             level = level[0] if len(level) > 0 else None
 
@@ -141,7 +141,7 @@ class DenseTensor:
             if depth == len(shape):
                 data.append(float(node))
                 return
-            if not isinstance(node, list) or len(node) != shape[depth]:
+            if not isinstance(node, (list, tuple)) or len(node) != shape[depth]:
                 raise ValueError(
                     "Вложенный список имеет несогласованную форму"
                 )
